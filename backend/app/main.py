@@ -20,6 +20,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await app.state.engine.dispose()
 
     app = FastAPI(title="IncidentIQ", lifespan=lifespan)
+    app.state.settings = settings
     app.state.engine = make_engine(settings)
     app.add_middleware(RequestIdMiddleware)
     app.include_router(health.router)

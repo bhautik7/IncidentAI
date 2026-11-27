@@ -4,6 +4,7 @@
 /readyz: the database answers and its schema is at the Alembic head revision.
 """
 
+import asyncio
 import logging
 from functools import lru_cache
 from pathlib import Path
@@ -13,6 +14,7 @@ from alembic.script import ScriptDirectory
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -31,24 +33,32 @@ async def livez() -> dict[str, str]:
     return {"status": "ok"}
 
 
+async def _run_checks(engine: AsyncEngine, checks: dict[str, str]) -> None:
+    async with engine.connect() as conn:
+        await conn.execute(text("SELECT 1"))
+        checks["database"] = "ok"
+        current = await conn.run_sync(
+            lambda sync_conn: MigrationContext.configure(sync_conn).get_current_revision()
+        )
+    if current == expected_head():
+        checks["migrations"] = "ok"
+    else:
+        checks["migrations"] = "error"
+        logger.warning(
+            "database revision is not head",
+            extra={"current_revision": current, "head_revision": expected_head()},
+        )
+
+
 @router.get("/readyz")
 async def readyz(request: Request) -> JSONResponse:
     checks = {"database": "error", "migrations": "skipped"}
     try:
-        async with request.app.state.engine.connect() as conn:
-            await conn.execute(text("SELECT 1"))
-            checks["database"] = "ok"
-            current = await conn.run_sync(
-                lambda sync_conn: MigrationContext.configure(sync_conn).get_current_revision()
-            )
-        checks["migrations"] = "ok" if current == expected_head() else "error"
-        if checks["migrations"] == "error":
-            logger.warning(
-                "database revision is not head",
-                extra={"current_revision": current, "head_revision": expected_head()},
-            )
-    except Exception:
-        logger.warning("readiness check failed", exc_info=True)
+        async with asyncio.timeout(request.app.state.settings.readyz_timeout_seconds):
+            await _run_checks(request.app.state.engine, checks)
+    except Exception as exc:
+        # Probes run often. Log one short line, not a full traceback each time.
+        logger.warning("readiness check failed", extra={"error": type(exc).__name__})
 
     ready = all(value == "ok" for value in checks.values())
     return JSONResponse(
