@@ -13,3 +13,6 @@ __pycache__/
 # Local git worktrees
 .worktrees/
 .claude/worktrees/
+
+# macOS
+.DS_Store
