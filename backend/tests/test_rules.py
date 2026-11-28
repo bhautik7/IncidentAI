@@ -134,18 +134,24 @@ async def test_cooldown_blocks_reopen(make_client, db_url):
     assert len(await incidents(db_url, s)) == 1  # only the resolved one
     assert await jobs(db_url, s) == 0
 
+
 async def counts(db_url: str, service: str) -> tuple[int, int]:
     """Return (incidents, jobs) for one service."""
     engine = create_async_engine(db_url)
     async with engine.connect() as conn:
-        incidents = (await conn.execute(
-            select(func.count()).select_from(Incident).where(Incident.service == service)
-        )).scalar_one()
-        jobs = (await conn.execute(
-            select(func.count()).select_from(AnalysisJob)
-            .join(Incident, AnalysisJob.incident_id == Incident.id)
-            .where(Incident.service == service)
-        )).scalar_one()
+        incidents = (
+            await conn.execute(
+                select(func.count()).select_from(Incident).where(Incident.service == service)
+            )
+        ).scalar_one()
+        jobs = (
+            await conn.execute(
+                select(func.count())
+                .select_from(AnalysisJob)
+                .join(Incident, AnalysisJob.incident_id == Incident.id)
+                .where(Incident.service == service)
+            )
+        ).scalar_one()
     await engine.dispose()
     return incidents, jobs
 
