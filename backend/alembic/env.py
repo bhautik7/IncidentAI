@@ -6,13 +6,13 @@ from sqlalchemy.engine import Connection
 
 from app.config import Settings
 from app.db import make_engine
+from app.models import Base
 
 config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-# PR 2 sets this to the SQLAlchemy metadata of the models.
-target_metadata = None
+target_metadata = Base.metadata
 
 
 def run_migrations_offline() -> None:
