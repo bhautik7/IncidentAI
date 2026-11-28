@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from app import health, ingest
+from app import deployments, health, ingest
 from app.config import Settings
 from app.db import make_engine
 from app.logs import configure_logging
@@ -25,4 +25,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(RequestIdMiddleware)
     app.include_router(health.router)
     app.include_router(ingest.router)
+    app.include_router(deployments.router)
     return app
