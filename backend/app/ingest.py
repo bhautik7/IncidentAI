@@ -1,0 +1,80 @@
+from datetime import UTC, datetime
+
+from fastapi import APIRouter, Request
+from pydantic import BaseModel, Field
+from sqlalchemy import func
+from sqlalchemy.dialects.postgresql import insert
+
+from app.models import LogPattern, PatternMinuteCount, RawLogSample
+from app.normalizer import fingerprint, normalize
+
+router = APIRouter(prefix="/api/v1")
+
+
+class LogBatch(BaseModel):
+    service: str = Field(max_length=100)
+    environment: str = Field(max_length=50)
+    lines: list[str] = Field(min_length=1, max_length=1000)
+
+
+@router.post("/logs/batch", status_code=202)
+async def ingest_logs(batch: LogBatch, request: Request) -> dict:
+    now = datetime.now(UTC)
+    minute = now.replace(second=0, microsecond=0)
+
+    # 1. Group the lines by fingerprint in Python: one DB write per pattern, not per line.
+    groups: dict[str, tuple] = {}
+    for line in batch.lines:
+        n = normalize(line)
+        fp = fingerprint(batch.service, batch.environment, n)
+        count = groups[fp][1] + 1 if fp in groups else 1
+        groups[fp] = (n, count)
+
+    # 2. One transaction. Sorted order stops deadlocks between two batches.
+    async with request.app.state.engine.begin() as conn:
+        for fp in sorted(groups):
+            n, count = groups[fp]
+            pattern = (
+                insert(LogPattern)
+                .values(
+                    service=batch.service,
+                    environment=batch.environment,
+                    fingerprint=fp,
+                    message_template=n.template,
+                    http_status_code=n.http_status_code,
+                    occurrence_count=count,
+                )
+                .on_conflict_do_update(
+                    index_elements=["fingerprint"],
+                    set_={
+                        "occurrence_count": LogPattern.occurrence_count + count,
+                        "last_seen_at": func.now(),
+                    },
+                )
+                .returning(LogPattern.id)
+            )
+            pattern_id = (await conn.execute(pattern)).scalar_one()
+
+            minute_count = (
+                insert(PatternMinuteCount)
+                .values(
+                    pattern_id=pattern_id,
+                    minute_bucket=minute,
+                    count=count,
+                )
+                .on_conflict_do_update(
+                    index_elements=["pattern_id", "minute_bucket"],
+                    set_={"count": PatternMinuteCount.count + count},
+                )
+            )
+            await conn.execute(minute_count)
+
+            await conn.execute(
+                insert(RawLogSample).values(
+                    pattern_id=pattern_id,
+                    masked_sample=n.masked,
+                    occurred_at=now,
+                )
+            )
+
+    return {"accepted": len(batch.lines), "patterns": len(groups)}
