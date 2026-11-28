@@ -4,6 +4,7 @@ import pytest
 from sqlalchemy import func, insert, select
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from app import rules
 from app.models import AnalysisJob, Deployment, Incident, LogPattern
 from app.rules import decide
 
@@ -132,3 +133,55 @@ async def test_cooldown_blocks_reopen(make_client, db_url):
         await client.post("/api/v1/logs/batch", json=batch(s, 30))
     assert len(await incidents(db_url, s)) == 1  # only the resolved one
     assert await jobs(db_url, s) == 0
+
+async def counts(db_url: str, service: str) -> tuple[int, int]:
+    """Return (incidents, jobs) for one service."""
+    engine = create_async_engine(db_url)
+    async with engine.connect() as conn:
+        incidents = (await conn.execute(
+            select(func.count()).select_from(Incident).where(Incident.service == service)
+        )).scalar_one()
+        jobs = (await conn.execute(
+            select(func.count()).select_from(AnalysisJob)
+            .join(Incident, AnalysisJob.incident_id == Incident.id)
+            .where(Incident.service == service)
+        )).scalar_one()
+    await engine.dispose()
+    return incidents, jobs
+
+
+async def test_job_failure_rolls_back_incident(make_client, db_url, monkeypatch):
+    service = f"test-{uuid.uuid4().hex[:8]}"
+    real_insert = rules.insert
+
+    def failing_insert(table):
+        if table is AnalysisJob:
+            raise RuntimeError("job insert failed")
+        return real_insert(table)
+
+    monkeypatch.setattr(rules, "insert", failing_insert)
+
+    body = {
+        "service": service,
+        "environment": "prod",
+        "lines": [f"User {i} failed" for i in range(30)],
+    }  # above the threshold of 25
+
+    async with make_client() as client:
+        try:
+            r = await client.post("/api/v1/logs/batch", json=body)
+            assert r.status_code == 500
+        except RuntimeError:
+            pass  # the test client can raise the app error directly
+
+    assert await counts(db_url, service) == (0, 0)
+
+    engine = create_async_engine(db_url)
+    async with engine.connect() as conn:
+        patterns = (
+            await conn.execute(
+                select(func.count()).select_from(LogPattern).where(LogPattern.service == service)
+            )
+        ).scalar_one()
+    await engine.dispose()
+    assert patterns == 0  # the whole batch rolled back, not only the incident
