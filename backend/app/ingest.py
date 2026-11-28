@@ -7,6 +7,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from app.models import LogPattern, PatternMinuteCount, RawLogSample
 from app.normalizer import fingerprint, normalize
+from app.rules import PatternHit, check_patterns
 
 router = APIRouter(prefix="/api/v1")
 
@@ -24,6 +25,7 @@ async def ingest_logs(batch: LogBatch, request: Request) -> dict:
 
     # 1. Group the lines by fingerprint in Python: one DB write per pattern, not per line.
     groups: dict[str, tuple] = {}
+    hits: list[PatternHit] = []
     for line in batch.lines:
         n = normalize(line)
         fp = fingerprint(batch.service, batch.environment, n)
@@ -51,9 +53,10 @@ async def ingest_logs(batch: LogBatch, request: Request) -> dict:
                         "last_seen_at": func.now(),
                     },
                 )
-                .returning(LogPattern.id)
+                .returning(LogPattern.id, LogPattern.first_seen_at)
             )
-            pattern_id = (await conn.execute(pattern)).scalar_one()
+            pattern_id, first_seen_at = (await conn.execute(pattern)).one()
+            hits.append(PatternHit(pattern_id, fp, first_seen_at))
 
             minute_count = (
                 insert(PatternMinuteCount)
@@ -76,5 +79,6 @@ async def ingest_logs(batch: LogBatch, request: Request) -> dict:
                     occurred_at=now,
                 )
             )
+        await check_patterns(conn, batch.service, batch.environment, hits, minute)
 
     return {"accepted": len(batch.lines), "patterns": len(groups)}
