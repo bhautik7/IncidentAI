@@ -58,8 +58,9 @@ def _rank(col):
     return case(SEVERITY_RANK, value=col, else_=0)
 
 
-async def check_patterns(conn: AsyncConnection, service: str, environment: str,
-                         hits: list[PatternHit], minute: datetime) -> None:
+async def check_patterns(
+    conn: AsyncConnection, service: str, environment: str, hits: list[PatternHit], minute: datetime
+) -> None:
     if environment in SKIP_ENVIRONMENTS or not hits:
         return
     ids = [h.pattern_id for h in hits]
@@ -81,22 +82,31 @@ async def check_patterns(conn: AsyncConnection, service: str, environment: str,
     stats = {pid: (recent, baseline) for pid, recent, baseline in rows}
 
     # Query 2: the latest deploy of this service in the last 30 minutes.
-    deploy = (await conn.execute(
-        select(Deployment.id, Deployment.deployed_at)
-        .where(Deployment.service == service, Deployment.environment == environment,
-               Deployment.deployed_at >= minute - DEPLOY_WINDOW)
-        .order_by(Deployment.deployed_at.desc())
-        .limit(1)
-    )).first()
+    deploy = (
+        await conn.execute(
+            select(Deployment.id, Deployment.deployed_at)
+            .where(
+                Deployment.service == service,
+                Deployment.environment == environment,
+                Deployment.deployed_at >= minute - DEPLOY_WINDOW,
+            )
+            .order_by(Deployment.deployed_at.desc())
+            .limit(1)
+        )
+    ).first()
 
     # Query 3: keys that are in cooldown.
-    cooling = set((await conn.execute(
-        select(Incident.dedupe_key).where(
-            Incident.dedupe_key.in_(list(keys.values())),
-            Incident.status == "resolved",
-            Incident.resolved_at >= datetime.now(UTC) - COOLDOWN,
-        )
-    )).scalars())
+    cooling = set(
+        (
+            await conn.execute(
+                select(Incident.dedupe_key).where(
+                    Incident.dedupe_key.in_(list(keys.values())),
+                    Incident.status == "resolved",
+                    Incident.resolved_at >= datetime.now(UTC) - COOLDOWN,
+                )
+            )
+        ).scalars()
+    )
 
     # Sorted keys: the same lock order in every batch, so no deadlocks.
     for hit in sorted(hits, key=lambda h: keys[h.pattern_id]):
@@ -109,23 +119,34 @@ async def check_patterns(conn: AsyncConnection, service: str, environment: str,
         if decision is None:
             continue
         deployment_id = deploy.id if new_after_deploy else None
-        await open_or_upgrade(conn, service, environment, hit.pattern_id, key,
-                              decision, deployment_id)
+        await open_or_upgrade(
+            conn, service, environment, hit.pattern_id, key, decision, deployment_id
+        )
 
 
-async def open_or_upgrade(conn: AsyncConnection, service: str, environment: str,
-                          pattern_id: int, key: str, decision: Decision,
-                          deployment_id: int | None) -> None:
+async def open_or_upgrade(
+    conn: AsyncConnection,
+    service: str,
+    environment: str,
+    pattern_id: int,
+    key: str,
+    decision: Decision,
+    deployment_id: int | None,
+) -> None:
     stmt = insert(Incident).values(
-        service=service, environment=environment, pattern_id=pattern_id,
-        status="open", severity=decision.severity, detection_rule=decision.rule,
-        dedupe_key=key, suspected_deployment_id=deployment_id,
+        service=service,
+        environment=environment,
+        pattern_id=pattern_id,
+        status="open",
+        severity=decision.severity,
+        detection_rule=decision.rule,
+        dedupe_key=key,
+        suspected_deployment_id=deployment_id,
     )
     stmt = stmt.on_conflict_do_update(
         index_elements=["dedupe_key"],
         index_where=text("status = 'open'"),  # the partial unique index
-        set_={"severity": stmt.excluded.severity,
-              "detection_rule": stmt.excluded.detection_rule},
+        set_={"severity": stmt.excluded.severity, "detection_rule": stmt.excluded.detection_rule},
         where=_rank(Incident.severity) < _rank(stmt.excluded.severity),  # only upgrade
     ).returning(Incident.id, literal_column("(xmax = 0)").label("inserted"))
     row = (await conn.execute(stmt)).first()

@@ -27,7 +27,10 @@ class Base(DeclarativeBase):
 
 class Deployment(Base):
     __tablename__ = "deployments"
-    __table_args__ = (UniqueConstraint("repo_full_name", "environment", "commit_sha"),Index("ix_deployments_lookup", "service", "environment", "deployed_at"),)
+    __table_args__ = (
+        UniqueConstraint("repo_full_name", "environment", "commit_sha"),
+        Index("ix_deployments_lookup", "service", "environment", "deployed_at"),
+    )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     service: Mapped[str] = mapped_column(String(100))
     environment: Mapped[str] = mapped_column(String(50))
@@ -79,8 +82,12 @@ class Incident(Base):
             unique=True,
             postgresql_where=text("status = 'open'"),
         ),
-        Index("ix_incidents_cooldown", "dedupe_key", "resolved_at",
-      postgresql_where=text("status = 'resolved'")),
+        Index(
+            "ix_incidents_cooldown",
+            "dedupe_key",
+            "resolved_at",
+            postgresql_where=text("status = 'resolved'"),
+        ),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     service: Mapped[str] = mapped_column(String(100))
