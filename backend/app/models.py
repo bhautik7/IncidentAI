@@ -88,6 +88,13 @@ class Incident(Base):
             "resolved_at",
             postgresql_where=text("status = 'resolved'"),
         ),
+        Index(
+            "ix_incidents_embedding_hnsw",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_with={"m": 16, "ef_construction": 64},
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     service: Mapped[str] = mapped_column(String(100))
