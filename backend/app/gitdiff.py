@@ -4,6 +4,8 @@ from typing import Any
 
 import httpx
 
+from app.file_selector import Chooser
+
 MAX_FILES = 20
 MAX_LINES = 300
 MAX_LINES_PER_FILE = 60
@@ -42,6 +44,19 @@ def _is_lockfile(path: str) -> bool:
     return PurePosixPath(path).name in LOCKFILES
 
 
+def _fits(files: list[dict[str, Any]], max_files: int, max_lines: int, per_file: int) -> bool:
+    """True if the caps cut nothing. Then pass 1 is not needed."""
+    if len(files) > max_files:
+        return False
+    total = 0
+    for f in files:
+        n = len((f.get("patch") or "").splitlines())
+        if n > per_file:
+            return False
+        total += n
+    return total <= max_lines
+
+
 async def fetch_commit_diff(
     client: httpx.AsyncClient,
     repo_full_name: str,
@@ -51,6 +66,7 @@ async def fetch_commit_diff(
     max_files: int = MAX_FILES,
     max_lines: int = MAX_LINES,
     max_lines_per_file: int = MAX_LINES_PER_FILE,
+    choose: Chooser | None = None,
 ) -> dict[str, Any]:
     """Get one commit diff from the GitHub API, capped by max_files and max_lines."""
     _check_input(repo_full_name, commit_sha)
@@ -62,6 +78,29 @@ async def fetch_commit_diff(
     response.raise_for_status()  # 404, 403 rate limit, 5xx: the provider is skipped
     payload = response.json()
     all_files = payload.get("files") or []
+
+    candidates = [f for f in all_files if not _is_lockfile(f.get("filename", ""))]
+    selected_by = "order"
+    if choose is not None and not _fits(candidates, max_files, max_lines, max_lines_per_file):
+        summaries = [
+            {
+                "filename": f.get("filename", ""),
+                "additions": f.get("additions", 0),
+                "deletions": f.get("deletions", 0),
+            }
+            for f in candidates
+        ]
+        try:
+            chosen = await choose(summaries)
+        except Exception:
+            chosen = []
+        known = {f.get("filename") for f in all_files}
+        first = [n for n in dict.fromkeys(chosen) if n in known]  # no invented names
+        if first:
+            rank = {n: i for i, n in enumerate(first)}
+            # sorted() is stable: the other files keep the GitHub order.
+            all_files = sorted(all_files, key=lambda f: rank.get(f.get("filename"), len(rank)))
+            selected_by = "llm"
 
     files: list[dict[str, Any]] = []
     skipped_lockfiles: list[str] = []
@@ -110,4 +149,5 @@ async def fetch_commit_diff(
         "total_files": len(all_files),
         "skipped_lockfiles": skipped_lockfiles,
         "omitted_files": omitted,
+        "selected_by": selected_by,
     }

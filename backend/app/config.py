@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -22,3 +22,12 @@ class Settings(BaseSettings):
     diff_max_files: int = Field(default=20, ge=1, le=300)
     diff_max_lines: int = Field(default=300, ge=10, le=20_000)
     diff_max_lines_per_file: int = Field(default=60, ge=5, le=5_000)
+    # BYOK: the user's own OpenAI-compatible provider. No key = ranker only.
+    llm_api_key: SecretStr | None = None
+    llm_base_url: str = "https://api.openai.com/v1"
+    llm_model: str = "gpt-4o-mini"
+    llm_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
+    llm_max_redactions: int = Field(default=10, ge=0, le=1000)
+    embedding_api_key: SecretStr | None = None
+    embedding_base_url: str = "https://api.openai.com/v1"
+    embedding_model: str = "text-embedding-3-small"
