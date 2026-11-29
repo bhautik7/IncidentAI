@@ -1,3 +1,4 @@
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -42,6 +43,20 @@ def github() -> httpx.AsyncClient:
     return httpx.AsyncClient(
         transport=httpx.MockTransport(handler), base_url="https://api.github.com"
     )
+
+
+class FakeLLM:
+    model = "fake-1"
+
+    async def complete(self, system: str, user: str) -> str:
+        return json.dumps(
+            {
+                "summary": "payments fails with DB timeouts.",
+                "probable_cause": "Commit abc1234 changed pool_size from 20 to 2.",
+                "suggested_actions": ["Set pool_size back to 20."],
+                "confidence": "High",
+            }
+        )
 
 
 async def setup_incident(engine, with_deploy: bool) -> int:
@@ -110,6 +125,18 @@ async def test_deploy_and_diff_give_high_confidence(engine):
     assert row.evidence["deployment"]["status"] == "ok"
     assert row.evidence["diff"]["status"] == "ok"
     assert row.llm_model == "none"
+
+
+async def test_llm_answer_is_saved(engine):
+    incident_id = await setup_incident(engine, with_deploy=True)
+    claim = await claim_job(engine)
+    async with github() as http:
+        await Analyzer(engine, Settings(), http, llm=FakeLLM())(claim)
+
+    [row] = await analyses(engine, incident_id)
+    assert row.llm_model == "fake-1"
+    assert row.probable_cause == "Commit abc1234 changed pool_size from 20 to 2."
+    assert row.evidence["narration"]["fallback_reason"] is None
 
 
 async def test_no_evidence_still_saves_low(engine):

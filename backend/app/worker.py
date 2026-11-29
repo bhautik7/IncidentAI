@@ -139,7 +139,7 @@ async def run_once(engine: AsyncEngine, handler: Handler) -> bool:
         return False
     # The slow work runs here, outside any transaction. The timeout is shorter than the lease.
     try:
-        await asyncio.wait_for(handler(claim.incident_id), timeout=LEASE.total_seconds() * 0.8)
+        await asyncio.wait_for(handler(claim), timeout=LEASE.total_seconds() * 0.8)
     except Exception as exc:
         log.exception("job failed", extra={"job_id": claim.job_id})
         await fail_job(engine, claim, repr(exc))
@@ -172,7 +172,9 @@ async def run_worker(engine: AsyncEngine, handler: Handler, stop: asyncio.Event)
 
 
 async def main() -> None:
-    from app.analysis import Analyzer  # here, not at the top: app.analysis imports app.worker
+    # Here, not at the top: app.analysis imports app.worker.
+    from app.analysis import Analyzer
+    from app.llm_clients import build_embedder, build_llm
 
     settings = Settings()
     configure_logging(settings.log_level)
@@ -181,10 +183,22 @@ async def main() -> None:
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, stop.set)
-    # One shared HTTP client: it reuses connections to GitHub.
-    async with httpx.AsyncClient(base_url="https://api.github.com", timeout=10.0) as http:
+    # Two shared HTTP clients: they reuse connections. The AI client waits a bit longer
+    # than the LLM timeout, so asyncio.timeout in narrate() stops the call first.
+    ai_timeout = settings.llm_timeout_seconds + 5
+    async with (
+        httpx.AsyncClient(base_url="https://api.github.com", timeout=10.0) as github,
+        httpx.AsyncClient(timeout=ai_timeout) as ai,
+    ):
+        analyzer = Analyzer(
+            engine,
+            settings,
+            github,
+            embedder=build_embedder(settings, ai),
+            llm=build_llm(settings, ai),
+        )
         try:
-            await run_worker(engine, Analyzer(engine, settings, http), stop)
+            await run_worker(engine, analyzer, stop)
         finally:
             await engine.dispose()
 
