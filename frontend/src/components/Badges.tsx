@@ -1,52 +1,36 @@
 import type { IncidentStatus } from '../api.ts'
+import { normalizeConfidence, normalizeSeverity, severityLabel } from '../format.ts'
 
-export function StatusPill({ status }: { status: IncidentStatus }) {
-  return <span className={`pill pill--${status}`}>{status === 'open' ? 'Open' : 'Resolved'}</span>
-}
-
-export function Severity({ value }: { value: string }) {
-  const key = value.toLowerCase()
+export function SeverityBadge({ severity }: { severity: string }) {
+  const norm = normalizeSeverity(severity)
   return (
-    <span className={`sev sev--${key}`}>
-      <span className="sev__mark" aria-hidden="true" />
-      {key.charAt(0).toUpperCase() + key.slice(1)}
+    <span className="iq-badge" data-sev={norm}>
+      <span className="iq-dot" aria-hidden="true" />
+      {severityLabel(severity)}
     </span>
   )
 }
 
-const LEVELS = ['low', 'medium', 'high']
-
-// Three segments. The count of lit segments shows the level, so color is not the only signal.
-export function ConfidenceMeter({ value }: { value: string }) {
-  const key = value.toLowerCase()
-  const lit = LEVELS.indexOf(key) + 1
+export function StatusBadge({ status }: { status: IncidentStatus }) {
   return (
-    <span className={`conf conf--${key}`} aria-label={`Confidence: ${value}`}>
-      <span className="conf__bars" aria-hidden="true">
-        {LEVELS.map((l, i) => (
-          <span key={l} className={i < lit ? 'on' : ''} />
-        ))}
+    <span className="iq-status" data-status={status}>
+      <span className="iq-dot" aria-hidden="true" />
+      {status === 'open' ? 'Open' : 'Resolved'}
+    </span>
+  )
+}
+
+export function ConfidenceMeter({ confidence }: { confidence: string }) {
+  const level = normalizeConfidence(confidence)
+  const label = level.charAt(0).toUpperCase() + level.slice(1)
+  return (
+    <span className="iq-conf" data-level={level} title={`AI confidence: ${label}`}>
+      <span className="iq-conf-bars" aria-hidden="true">
+        <span />
+        <span />
+        <span />
       </span>
-      {value} confidence
+      <span>Confidence: {label}</span>
     </span>
-  )
-}
-
-// Show the normalizer placeholders ({NUM}, {UUID}, ...) as slots, so the reader
-// sees which parts of the line change between occurrences.
-export function Template({ text }: { text: string }) {
-  const parts = text.split(/(\{[A-Z_]+\})/g)
-  return (
-    <code className="template">
-      {parts.map((p, i) =>
-        /^\{[A-Z_]+\}$/.test(p) ? (
-          <span key={i} className="slot">
-            {p.slice(1, -1)}
-          </span>
-        ) : (
-          p
-        ),
-      )}
-    </code>
   )
 }

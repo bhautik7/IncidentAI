@@ -1,84 +1,174 @@
-import { useMutation } from '@tanstack/react-query'
-import { useState, type FormEvent } from 'react'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { diagnose } from '../api.ts'
 import { ErrorBox } from '../components/States.tsx'
 
-// Same limits as DiagnoseIn in backend/app/incidents.py.
-const MAX_CHARS = 200_000
-const MAX_LINES = 5_000
-
-const EXAMPLE = `2026-11-30 09:14:02 ERROR payment failed order=88123 status=502 upstream=10.0.4.17
-2026-11-30 09:14:03 ERROR payment failed order=88124 status=502 upstream=10.0.4.17
-2026-11-30 09:14:05 ERROR payment failed order=88130 status=502 upstream=10.0.4.18`
+const EXAMPLE_SERVICE = 'checkout-api'
+const EXAMPLE_LOGS = [
+  '2026-11-29T14:21:02Z ERROR checkout-api OperationalError: connection pool exhausted (timeout=30s) user_id=98124 status=503',
+  '2026-11-29T14:21:03Z ERROR checkout-api OperationalError: connection pool exhausted (timeout=30s) user_id=44102 status=503',
+  '2026-11-29T14:21:04Z ERROR checkout-api OperationalError: connection pool exhausted (timeout=30s) user_id=77219 status=503',
+  '2026-11-29T14:21:05Z ERROR checkout-api OperationalError: connection pool exhausted (timeout=30s) user_id=10931 status=503',
+  '2026-11-29T14:21:06Z ERROR checkout-api OperationalError: connection pool exhausted (timeout=30s) user_id=55820 status=503',
+].join('\n')
 
 export default function DiagnosePage() {
-  const navigate = useNavigate()
   const [service, setService] = useState('')
   const [text, setText] = useState('')
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
 
-  const lineCount = text.split('\n').filter((l) => l.trim()).length
-  const tooLong = text.length > MAX_CHARS
-  const canSubmit = service.trim() !== '' && lineCount > 0 && !tooLong
+  useEffect(() => {
+    document.title = 'Diagnose Logs — IncidentIQ'
+  }, [])
 
-  const m = useMutation({
+  const mutation = useMutation({
     mutationFn: () => diagnose(service.trim(), text),
-    // The detail page polls until the analysis arrives.
-    onSuccess: (res) => navigate(`/incidents/${res.incident_id}`, { state: { created: res.created } }),
+    onSuccess: (res) => {
+      // Clear the incidents cache so the list shows the new incident at once.
+      queryClient.invalidateQueries({ queryKey: ['incidents'] })
+      navigate(`/incidents/${res.incident_id}`)
+    },
   })
 
-  function onSubmit(e: FormEvent) {
+  const lineCount = text.trim() ? text.trim().split(/\r?\n/).length : 0
+  const canSubmit = service.trim() !== '' && text.trim() !== '' && !mutation.isPending
+
+  function handleLoadExample() {
+    if (!service.trim()) setService(EXAMPLE_SERVICE)
+    setText(EXAMPLE_LOGS)
+  }
+
+  function handleSubmit(e: FormEvent) {
     e.preventDefault()
-    if (canSubmit) m.mutate()
+    if (!canSubmit) return
+    mutation.mutate()
   }
 
   return (
-    <section className="diagnose">
-      <div className="page-head">
-        <h1>Diagnose logs</h1>
-        <p className="lede">
-          Paste error lines from one service. The most common pattern becomes an incident, and the
-          worker writes an analysis for it.
-        </p>
+    <div>
+      <div className="iq-page-head">
+        <div>
+          <h1 className="iq-page-title">Diagnose Logs</h1>
+          <p className="iq-page-sub">
+            Paste a burst of raw application logs to mask secrets, extract the dominant pattern, and
+            run AI root-cause analysis on demand.
+          </p>
+        </div>
       </div>
-      <form onSubmit={onSubmit} className="diagnose__form">
-        <label htmlFor="service">Service</label>
-        <input
-          id="service"
-          value={service}
-          onChange={(e) => setService(e.target.value)}
-          placeholder="checkout-api"
-          maxLength={100}
-          required
-        />
-        <div className="label-row">
-          <label htmlFor="logs">Log lines</label>
-          <button type="button" className="link-btn" onClick={() => setText(EXAMPLE)}>
-            Use example
-          </button>
-        </div>
-        <textarea
-          id="logs"
-          className="mono"
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          rows={14}
-          spellCheck={false}
-          placeholder="One log line on each line"
-          required
-        />
-        <div className="form-foot">
-          <span className={tooLong ? 'warn' : 'muted'}>
-            {lineCount.toLocaleString()} lines, {text.length.toLocaleString()} of{' '}
-            {MAX_CHARS.toLocaleString()} characters
-            {lineCount > MAX_LINES && `. Only the first ${MAX_LINES.toLocaleString()} lines are used`}
-          </span>
-          <button className="btn btn--primary" type="submit" disabled={!canSubmit || m.isPending}>
-            {m.isPending ? 'Sending' : 'Diagnose'}
-          </button>
-        </div>
-        {m.isError && <ErrorBox error={m.error} />}
-      </form>
-    </section>
+
+      <div className="iq-workbench">
+        <form onSubmit={handleSubmit} className="iq-card iq-card-pad iq-stack">
+          <div>
+            <label
+              htmlFor="diag-service"
+              style={{ display: 'block', fontSize: 12.5, fontWeight: 600, marginBottom: 6 }}
+            >
+              Service Name
+            </label>
+            <input
+              id="diag-service"
+              className="iq-input"
+              placeholder="e.g. checkout-api, auth-service"
+              maxLength={100}
+              value={service}
+              onChange={(e) => setService(e.target.value)}
+            />
+          </div>
+
+          <div>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                marginBottom: 6,
+              }}
+            >
+              <label htmlFor="diag-logs" style={{ fontSize: 12.5, fontWeight: 600 }}>
+                Raw Log Lines
+              </label>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                  {lineCount} {lineCount === 1 ? 'line' : 'lines'}
+                </span>
+                <button
+                  type="button"
+                  className="iq-btn iq-btn-sm"
+                  onClick={handleLoadExample}
+                >
+                  Use example
+                </button>
+                {text && (
+                  <button
+                    type="button"
+                    className="iq-btn iq-btn-ghost iq-btn-sm"
+                    onClick={() => setText('')}
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <textarea
+              id="diag-logs"
+              className="iq-textarea mono"
+              rows={12}
+              placeholder="Paste stack traces or error log lines here…"
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+            />
+          </div>
+
+          {mutation.isError && <ErrorBox message={mutation.error.message} />}
+
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+              Routed to <code className="iq-env-chip">environment=diagnose</code> — never pollutes
+              production metrics.
+            </span>
+            <button
+              type="submit"
+              className="iq-btn iq-btn-primary"
+              disabled={!canSubmit}
+              aria-busy={mutation.isPending}
+            >
+              {mutation.isPending ? 'Analyzing…' : 'Diagnose Incident'}
+            </button>
+          </div>
+        </form>
+
+        <aside className="iq-sticky-rail">
+          <div className="iq-card iq-card-pad iq-stack" style={{ gap: 10 }}>
+            <h2 className="iq-card-title">How On-Demand Diagnose Works</h2>
+            <ol
+              style={{
+                margin: 0,
+                paddingLeft: 18,
+                fontSize: 12.5,
+                color: 'var(--text-secondary)',
+                display: 'grid',
+                gap: 8,
+              }}
+            >
+              <li>
+                <strong>Secret Masking:</strong> JWTs, Bearer tokens, AWS keys, and passwords are
+                stripped before storage.
+              </li>
+              <li>
+                <strong>Pattern Collapse:</strong> Dynamic IDs, UUIDs, and timestamps are normalized
+                while preserving HTTP status codes.
+              </li>
+              <li>
+                <strong>Evidence &amp; AI Narration:</strong> The worker correlates recent deploys
+                and past resolved fixes via pgvector, then generates a structured root-cause report.
+              </li>
+            </ol>
+          </div>
+        </aside>
+      </div>
+    </div>
   )
 }
