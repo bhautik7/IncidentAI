@@ -31,3 +31,8 @@ class Settings(BaseSettings):
     embedding_api_key: SecretStr | None = None
     embedding_base_url: str = "https://api.openai.com/v1"
     embedding_model: str = "text-embedding-3-small"
+    # Slack incoming webhook. None = no alerts.
+    slack_webhook_url: SecretStr | None = None
+    slack_timeout_seconds: float = Field(default=5.0, gt=0, le=30)
+    # Public URL of the UI, for the link in the Slack card. Empty = no link host.
+    app_base_url: str = ""
