@@ -196,6 +196,7 @@ async def main() -> None:
             github,
             embedder=build_embedder(settings, ai),
             llm=build_llm(settings, ai),
+            slack_http=ai,
         )
         try:
             await run_worker(engine, analyzer, stop)

@@ -20,6 +20,7 @@ from app.gitdiff import fetch_commit_diff
 from app.models import AnalysisJob, IncidentAnalysis
 from app.narrator import LLMClient, Narration, from_ranker, narrate
 from app.ranker import rank
+from app.slack import notify
 from app.worker import Claim
 
 log = logging.getLogger(__name__)
@@ -74,12 +75,14 @@ class Analyzer:
         http: httpx.AsyncClient,
         embedder: Embedder | None = None,
         llm: LLMClient | None = None,
+        slack_http: httpx.AsyncClient | None = None,
     ) -> None:
         self.engine = engine
         self.settings = settings
         self.http = http
         self.embedder = embedder
         self.llm = llm
+        self.slack_http = slack_http
 
     async def __call__(self, claim: Claim) -> None:
         ctx = await load_context(self.engine, claim.incident_id)
@@ -123,6 +126,19 @@ class Analyzer:
             "redactions": narration.redactions,
         }
         await self._save(claim, narration, evidence)
+        # After the save: the card shows the saved answer. notify never raises.
+        if self.slack_http is not None:
+            await notify(
+                self.engine,
+                self.slack_http,
+                self.settings,
+                incident_id=ctx.incident_id,
+                service=ctx.service,
+                environment=ctx.environment,
+                summary=narration.summary,
+                probable_cause=narration.probable_cause,
+                confidence=narration.confidence,
+            )
 
     async def _save(self, claim: Claim, narration: Narration, evidence: dict[str, Any]) -> None:
         async with self.engine.begin() as conn:
