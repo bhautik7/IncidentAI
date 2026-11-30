@@ -4,14 +4,14 @@ import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
 import App from './App.tsx'
 import { ApiError } from './api.ts'
+import ErrorBoundary from './components/ErrorBoundary.tsx'
 import './index.css'
 
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       staleTime: 10_000,
-      refetchOnWindowFocus: false,
-      // Do not retry 4xx errors. The same request gives the same answer.
+      refetchOnWindowFocus: true,
       retry: (count, err) => !(err instanceof ApiError && err.status < 500) && count < 2,
     },
   },
@@ -19,10 +19,12 @@ const queryClient = new QueryClient({
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
-        <App />
-      </BrowserRouter>
-    </QueryClientProvider>
+    <ErrorBoundary>
+      <QueryClientProvider client={queryClient}>
+        <BrowserRouter>
+          <App />
+        </BrowserRouter>
+      </QueryClientProvider>
+    </ErrorBoundary>
   </StrictMode>,
 )
