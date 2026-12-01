@@ -72,7 +72,8 @@ async def test_cursor_pages_have_no_gaps_or_repeats(make_client, service):
 
 
 @pytest.mark.parametrize(
-    "params", [{"limit": 0}, {"limit": 101}, {"status": "bad"}, {"cursor": "-1"}]
+    "params",
+    [{"limit": 0}, {"limit": 101}, {"status": "bad"}, {"cursor": "-1"}, {"cursor": str(2**63)}],
 )
 async def test_bad_params_give_422(make_client, params):
     async with make_client() as client:

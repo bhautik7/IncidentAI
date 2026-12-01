@@ -15,7 +15,7 @@ DEPLOY_MIN_COUNT = 5
 COUNT_THRESHOLD = 25
 SPIKE_FACTOR = 5
 SPIKE_MIN_COUNT = 10
-SEVERITY_RANK = {"Medium": 1, "High": 2, "Critical": 3}
+SEVERITY_RANK = {"Low": 0, "Medium": 1, "High": 2, "Critical": 3}
 SKIP_ENVIRONMENTS = {"diagnose"}
 
 

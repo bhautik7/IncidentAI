@@ -57,7 +57,11 @@ class GitDiffProvider:
             self.http,
             self.deploy["repo_full_name"],
             self.deploy["commit_sha"],
-            token=self.settings.github_token,
+            token=(
+                self.settings.github_token.get_secret_value()
+                if self.settings.github_token
+                else None
+            ),
             max_files=self.settings.diff_max_files,
             max_lines=self.settings.diff_max_lines,
             max_lines_per_file=self.settings.diff_max_lines_per_file,

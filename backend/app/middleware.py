@@ -3,6 +3,7 @@ import re
 import time
 import uuid
 
+from fastapi import HTTPException
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -69,3 +70,67 @@ class RequestIdMiddleware:
                 },
             )
             request_id_var.reset(token)
+
+
+class BodyTooLarge(HTTPException):
+    """413. An HTTPException, so FastAPI's body parser re-raises it (not a 400)."""
+
+    def __init__(self, max_bytes: int) -> None:
+        super().__init__(status_code=413, detail=f"request body is larger than {max_bytes} bytes")
+
+
+class BodySizeLimitMiddleware:
+    """Reject request bodies larger than max_bytes, before the app reads them all.
+
+    Two checks: the Content-Length header (fast path), and a byte count while the
+    body streams in (for chunked bodies or a wrong header). Memory stays bounded.
+    """
+
+    def __init__(self, app: ASGIApp, max_bytes: int) -> None:
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        length = Headers(scope=scope).get("content-length")
+        if length is not None:
+            if not (length.isascii() and length.isdigit()):  # "²".isdigit() is True
+                await JSONResponse({"detail": "bad Content-Length"}, 400)(scope, receive, send)
+                return
+            if int(length) > self.max_bytes:
+                await self._too_large(scope, receive, send)
+                return
+
+        received = 0
+        response_started = False
+
+        async def limited_receive() -> Message:
+            nonlocal received
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > self.max_bytes:
+                    raise BodyTooLarge(self.max_bytes)
+            return message
+
+        async def tracking_send(message: Message) -> None:
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, limited_receive, tracking_send)
+        except BodyTooLarge:
+            # Normally FastAPI turns it into a 413 itself. This is for code that reads
+            # the body outside a route (for example, other middleware).
+            if response_started:
+                raise
+            await self._too_large(scope, receive, send)
+
+    async def _too_large(self, scope: Scope, receive: Receive, send: Send) -> None:
+        exc = BodyTooLarge(self.max_bytes)
+        await JSONResponse({"detail": exc.detail}, exc.status_code)(scope, receive, send)
