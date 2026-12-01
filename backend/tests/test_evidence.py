@@ -8,11 +8,13 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.evidence import (
     DeploymentProvider,
+    IncidentContext,
     SimilarIncidentProvider,
     collect_evidence,
     load_context,
 )
 from app.models import EMBEDDING_DIM, Deployment, Incident, LogPattern
+from app.redaction import RedactionBlocked
 
 
 def one_hot(i: int) -> list[float]:
@@ -183,3 +185,25 @@ async def test_failing_provider_is_skipped_not_fatal(engine):
     assert evidence["broken"]["status"] == "skipped"
     assert evidence["slow"]["status"] == "skipped"
     assert evidence["deployment"]["status"] == "empty"  # ran fine, found nothing
+
+
+async def test_secret_never_goes_to_the_embedding_api():
+    calls: list[str] = []
+
+    class Spy(FakeEmbedder):
+        async def embed(self, text: str) -> list[float]:
+            calls.append(text)
+            return await super().embed(text)
+
+    ctx = IncidentContext(
+        incident_id=1,
+        service="pay",
+        environment="prod",
+        first_seen_at=datetime.now(UTC),
+        message_template="login failed password=hunter2",  # masking failed at ingest
+        exception_type=None,
+        http_status_code=None,
+    )
+    with pytest.raises(RedactionBlocked):
+        await SimilarIncidentProvider(Spy()).collect(None, ctx)
+    assert calls == []

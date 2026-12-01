@@ -5,7 +5,13 @@ import pytest
 from pydantic import SecretStr
 
 from app.config import Settings
-from app.llm_clients import OpenAICompatEmbedder, OpenAICompatLLM, build_embedder, build_llm
+from app.llm_clients import (
+    LLMBadOutput,
+    OpenAICompatEmbedder,
+    OpenAICompatLLM,
+    build_embedder,
+    build_llm,
+)
 from app.models import EMBEDDING_DIM
 
 
@@ -69,3 +75,18 @@ async def test_no_key_means_no_client():
 def test_key_is_hidden_in_repr():
     s = Settings(llm_api_key="sk-secret-value")
     assert "sk-secret-value" not in repr(s)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"choices": [{"message": {"content": None}}]},  # a refusal
+        {"choices": []},
+        {"error": "x"},
+    ],
+)
+async def test_llm_reply_without_text_is_bad_output(reply):
+    async with client(lambda r: httpx.Response(200, json=reply)) as http:
+        llm = OpenAICompatLLM(http, "https://x.test/v1", SecretStr("k"), "m")
+        with pytest.raises(LLMBadOutput):
+            await llm.complete("s", "u")

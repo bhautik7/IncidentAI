@@ -5,7 +5,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from app.narrator import FENCE_RE, LLMClient
-from app.redaction import gate
+from app.redaction import gate_tree
 
 log = logging.getLogger(__name__)
 
@@ -27,10 +27,9 @@ def make_chooser(llm: LLMClient, service: str, template: str, llm_timeout: float
 
     async def choose(summaries: list[dict[str, Any]]) -> list[str]:
         try:
-            user = json.dumps(
-                {"service": service, "error": template, "files": summaries[:MAX_SUMMARIES]}
-            )
-            prompt, _ = gate(user)  # file names can hold secrets too
+            payload = {"service": service, "error": template, "files": summaries[:MAX_SUMMARIES]}
+            clean, _ = gate_tree(payload)  # file names can hold secrets too
+            prompt = json.dumps(clean)
             raw = await asyncio.wait_for(llm.complete(SELECT_PROMPT, prompt), llm_timeout)
             match = FENCE_RE.match(raw.strip())
             data = json.loads(match.group(1) if match else raw)

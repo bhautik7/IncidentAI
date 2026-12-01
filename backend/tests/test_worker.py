@@ -7,7 +7,15 @@ from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.models import AnalysisJob, Incident, LogPattern
-from app.worker import claim_job, complete_job, fail_job, reap_poison_jobs
+from app.worker import (
+    LeaseLost,
+    claim_job,
+    complete_job,
+    fail_job,
+    finish_job,
+    reap_poison_jobs,
+    run_once,
+)
 
 
 @pytest.fixture
@@ -110,3 +118,38 @@ async def test_poison_job_is_marked_failed(engine):
     assert await reap_poison_jobs(engine) == 1
     assert await claim_job(engine) is None
     assert (await job_row(engine, job_id)).status == "failed"
+
+
+async def test_lease_lost_is_a_clean_drop(engine):
+    job_id = await add_job(engine)
+
+    async def stale_handler(claim):
+        raise LeaseLost(f"job {claim.job_id}")
+
+    assert await run_once(engine, stale_handler) is True
+    row = await job_row(engine, job_id)
+    assert row.status == "running"  # not failed, no error written: the new owner has it
+    assert row.last_error is None
+
+
+async def test_handler_finishes_job_in_its_own_transaction(engine):
+    job_id = await add_job(engine)
+
+    async def handler(claim):
+        async with engine.begin() as conn:
+            await finish_job(conn, claim)
+
+    assert await run_once(engine, handler) is True
+    assert (await job_row(engine, job_id)).status == "done"
+
+
+async def test_error_after_finish_changes_nothing(engine):
+    job_id = await add_job(engine)
+
+    async def handler(claim):
+        async with engine.begin() as conn:
+            await finish_job(conn, claim)
+        raise RuntimeError("slack exploded")  # after the commit
+
+    await run_once(engine, handler)
+    assert tuple(await job_row(engine, job_id)) == ("done", 1, None)  # fail_job was fenced

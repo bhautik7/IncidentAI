@@ -10,6 +10,10 @@ MAX_EMBED_CHARS = 8000  # stay far below the input limit of embedding models
 MAX_OUTPUT_TOKENS = 800
 
 
+class LLMBadOutput(ValueError):
+    """The reply has no text answer (for example, a refusal with content = null)."""
+
+
 def _headers(key: SecretStr) -> dict[str, str]:
     return {"Authorization": f"Bearer {key.get_secret_value()}"}
 
@@ -35,7 +39,13 @@ class OpenAICompatLLM:
         }
         response = await self.http.post(self.url, json=body, headers=_headers(self.key))
         response.raise_for_status()
-        return response.json()["choices"][0]["message"]["content"]
+        try:
+            content = response.json()["choices"][0]["message"]["content"]
+        except (ValueError, KeyError, IndexError, TypeError):
+            raise LLMBadOutput("reply has no choices[0].message.content") from None
+        if not isinstance(content, str):
+            raise LLMBadOutput(f"content is {type(content).__name__}, not text")
+        return content
 
 
 class OpenAICompatEmbedder:

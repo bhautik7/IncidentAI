@@ -1,3 +1,4 @@
+import json
 import uuid
 
 import httpx
@@ -140,4 +141,45 @@ async def test_diagnose_is_never_posted(engine):
     incident_id, calls = await new_incident(engine, "diagnose"), []
     async with slack(200, calls) as http:
         assert await run(engine, http, incident_id, environment="diagnose") is False
+    assert calls == []
+
+
+def test_card_escapes_mrkdwn():
+    card = build_card(
+        incident_id=1,
+        service="s",
+        environment="prod",
+        summary="<!channel> see <https://evil.test|here> & more",
+        probable_cause="a > b",
+        confidence="Low",
+        base_url="",
+    )
+    text = json.dumps(card)
+    assert "<!channel>" not in text
+    assert "<https://evil.test" not in text
+    assert "&lt;!channel&gt;" in text
+    assert "&amp; more" in text
+
+
+def test_card_has_no_link_without_base_url():
+    card = build_card(
+        incident_id=7,
+        service="s",
+        environment="prod",
+        summary="x",
+        probable_cause="y",
+        confidence="Low",
+        base_url="",
+    )
+    assert "Open incident" not in json.dumps(card)
+
+
+async def test_db_error_in_claim_never_raises():
+    class BrokenEngine:
+        def begin(self):
+            raise ConnectionError("db down")
+
+    calls = []
+    async with slack(200, calls) as http:
+        assert await run(BrokenEngine(), http, 1) is False
     assert calls == []
