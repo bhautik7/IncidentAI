@@ -8,6 +8,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.models import EMBEDDING_DIM, Deployment, Incident, LogPattern
+from app.redaction import gate
 
 log = logging.getLogger(__name__)
 
@@ -127,8 +128,11 @@ class SimilarIncidentProvider:
         return " | ".join([ctx.service, ctx.exception_type or "", ctx.message_template])
 
     async def collect(self, engine: AsyncEngine, ctx: IncidentContext) -> dict[str, Any] | None:
+        # The template is masked at ingest, but the embedding API is outside our trust
+        # line. Any secret left here: fail closed (RedactionBlocked = provider skipped).
+        text, _ = gate(self.signature(ctx), max_redactions=0)
         # Network call first, with no DB connection held open.
-        vector = await self.embedder.embed(self.signature(ctx))
+        vector = await self.embedder.embed(text)
         if len(vector) != EMBEDDING_DIM:
             raise ValueError(f"embedding has {len(vector)} dims, expected {EMBEDDING_DIM}")
 

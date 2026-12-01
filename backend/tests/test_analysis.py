@@ -114,6 +114,13 @@ async def analyses(engine, incident_id):
         ).all()
 
 
+async def job_status(engine, job_id):
+    async with engine.connect() as conn:
+        return (
+            await conn.execute(select(AnalysisJob.status).where(AnalysisJob.id == job_id))
+        ).scalar_one()
+
+
 async def test_deploy_and_diff_give_high_confidence(engine):
     incident_id = await setup_incident(engine, with_deploy=True)
     claim = await claim_job(engine)
@@ -121,6 +128,7 @@ async def test_deploy_and_diff_give_high_confidence(engine):
         await Analyzer(engine, Settings(), http)(claim)
 
     [row] = await analyses(engine, incident_id)
+    assert await job_status(engine, claim.job_id) == "done"  # same transaction as the row
     assert row.confidence == "High"
     assert row.evidence["deployment"]["status"] == "ok"
     assert row.evidence["diff"]["status"] == "ok"
@@ -165,3 +173,14 @@ async def test_stale_worker_saves_nothing(engine):
         with pytest.raises(LeaseLost):
             await Analyzer(engine, Settings(), http)(old)
     assert await analyses(engine, incident_id) == []
+
+
+async def test_saved_job_cannot_be_saved_again(engine):
+    """A second run of the same claim (for example, after a crash in Slack) adds nothing."""
+    incident_id = await setup_incident(engine, with_deploy=True)
+    claim = await claim_job(engine)
+    async with github() as http:
+        await Analyzer(engine, Settings(), http)(claim)
+        with pytest.raises(LeaseLost):
+            await Analyzer(engine, Settings(), http)(claim)
+    assert len(await analyses(engine, incident_id)) == 1

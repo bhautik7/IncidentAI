@@ -2,11 +2,12 @@ import logging
 from typing import Any
 
 import httpx
-from sqlalchemy import insert, select
+from sqlalchemy import insert
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.config import Settings
 from app.evidence import (
+    PROVIDER_TIMEOUT_SECONDS,
     DeploymentProvider,
     Embedder,
     EvidenceProvider,
@@ -17,19 +18,20 @@ from app.evidence import (
 )
 from app.file_selector import make_chooser
 from app.gitdiff import fetch_commit_diff
-from app.models import AnalysisJob, IncidentAnalysis
+from app.models import IncidentAnalysis
 from app.narrator import LLMClient, Narration, from_ranker, narrate
 from app.ranker import rank
 from app.slack import notify
-from app.worker import Claim
+from app.worker import Claim, LeaseLost, finish_job
+
+__all__ = ["Analyzer", "GitDiffProvider", "LeaseLost"]
 
 log = logging.getLogger(__name__)
 
 PROMPT_VERSION = "narrator-v1"
-
-
-class LeaseLost(Exception):
-    """Another worker owns this job now. Drop the result."""
+# Pass 1 (the LLM picks files) must stop before the provider timeout, so the
+# fallback (GitHub file order) still has time to run.
+FILE_SELECT_TIMEOUT_SECONDS = 8.0
 
 
 class GitDiffProvider:
@@ -46,13 +48,14 @@ class GitDiffProvider:
         self.deploy = deploy
         self.settings = settings
         self.llm = llm
+        self.select_timeout = min(settings.llm_timeout_seconds, FILE_SELECT_TIMEOUT_SECONDS)
+        # GitHub call + pass 1 + the fallback must all fit in the provider timeout.
+        self.timeout = PROVIDER_TIMEOUT_SECONDS + self.select_timeout
 
     async def collect(self, engine: AsyncEngine, ctx: IncidentContext) -> dict[str, Any]:
         choose = None
         if self.llm is not None:
-            choose = make_chooser(
-                self.llm, ctx.service, ctx.message_template, self.settings.llm_timeout_seconds
-            )
+            choose = make_chooser(self.llm, ctx.service, ctx.message_template, self.select_timeout)
         return await fetch_commit_diff(
             self.http,
             self.deploy["repo_full_name"],
@@ -102,10 +105,9 @@ class Analyzer:
         # Stage 2: the diff needs the deploy from stage 1.
         deploy = evidence["deployment"]
         if deploy["status"] == "ok":
+            diff = GitDiffProvider(self.http, deploy["data"], self.settings, self.llm)
             evidence |= await collect_evidence(
-                self.engine,
-                ctx,
-                [GitDiffProvider(self.http, deploy["data"], self.settings, self.llm)],
+                self.engine, ctx, [diff], provider_timeout=diff.timeout
             )
         else:
             evidence["diff"] = {"status": "empty"}
@@ -128,9 +130,11 @@ class Analyzer:
             "llm_model": narration.llm_model,
             "fallback_reason": narration.fallback_reason,
             "redactions": narration.redactions,
+            "withheld": narration.withheld,
         }
         await self._save(claim, narration, evidence)
-        # After the save: the card shows the saved answer. notify never raises.
+        # After the commit: the card shows the saved answer, and a slow Slack holds no
+        # lock. notify never raises, so Slack cannot fail a job that is already done.
         if self.slack_http is not None:
             await notify(
                 self.engine,
@@ -145,22 +149,10 @@ class Analyzer:
             )
 
     async def _save(self, claim: Claim, narration: Narration, evidence: dict[str, Any]) -> None:
+        """One transaction: job done + analysis row. Both commit, or neither does."""
         async with self.engine.begin() as conn:
-            # Lock our job row. A reclaim uses SKIP LOCKED, so it cannot take the job
-            # while we save. If the token changed, we are a stale worker.
-            owned = (
-                await conn.execute(
-                    select(AnalysisJob.id)
-                    .where(
-                        AnalysisJob.id == claim.job_id,
-                        AnalysisJob.lease_token == claim.lease_token,
-                        AnalysisJob.status == "running",
-                    )
-                    .with_for_update()
-                )
-            ).first()
-            if owned is None:
-                raise LeaseLost(f"job {claim.job_id}")
+            # First, so a stale worker stops before it writes anything (raises LeaseLost).
+            await finish_job(conn, claim)
             await conn.execute(
                 insert(IncidentAnalysis).values(
                     incident_id=claim.incident_id,

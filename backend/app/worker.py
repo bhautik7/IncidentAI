@@ -9,7 +9,7 @@ from datetime import timedelta
 
 import httpx
 from sqlalchemy import and_, case, func, or_, select, update
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.config import Settings
 from app.db import make_engine
@@ -33,7 +33,13 @@ class Claim:
     attempts: int
 
 
+# A handler does the work and must call finish_job() in the same transaction that
+# saves its result. Then "result saved" and "job done" can never be split by a crash.
 Handler = Callable[[Claim], Awaitable[None]]
+
+
+class LeaseLost(Exception):
+    """Another worker owns this job now. Drop the result. This is not a job error."""
 
 
 def _owned(claim: Claim):
@@ -100,15 +106,30 @@ async def claim_job(engine: AsyncEngine) -> Claim | None:
     return Claim(*row) if row else None
 
 
-async def complete_job(engine: AsyncEngine, claim: Claim) -> bool:
+async def finish_job(conn: AsyncConnection, claim: Claim) -> None:
+    """Mark the job done inside the caller's transaction. Raises LeaseLost if fenced out.
+
+    The UPDATE locks the row until the caller commits. A reclaim uses SKIP LOCKED,
+    so it cannot take the job while the result is saved.
+    """
     stmt = (
         update(AnalysisJob)
         .where(_owned(claim))
         .values(status="done", lease_token=None, locked_until=None, last_error=None)
+        .returning(AnalysisJob.id)
     )
-    async with engine.begin() as conn:
-        result = await conn.execute(stmt)
-    return result.rowcount == 1
+    if (await conn.execute(stmt)).first() is None:
+        raise LeaseLost(f"job {claim.job_id}")
+
+
+async def complete_job(engine: AsyncEngine, claim: Claim) -> bool:
+    """finish_job() in its own transaction. True if we still owned the job."""
+    try:
+        async with engine.begin() as conn:
+            await finish_job(conn, claim)
+    except LeaseLost:
+        return False
+    return True
 
 
 async def fail_job(engine: AsyncEngine, claim: Claim, error: str) -> bool:
@@ -138,20 +159,19 @@ async def run_once(engine: AsyncEngine, handler: Handler) -> bool:
     if claim is None:
         return False
     # The slow work runs here, outside any transaction. The timeout is shorter than the lease.
+    # The handler marks the job done itself (finish_job), in the transaction of its save.
     try:
         await asyncio.wait_for(handler(claim), timeout=LEASE.total_seconds() * 0.8)
+    except LeaseLost:
+        # A clean drop: the new owner does the job. fail_job would be fenced out anyway,
+        # and a retry count must not go up for work that is not ours.
+        log.warning("lease lost, result dropped", extra={"job_id": claim.job_id})
     except Exception as exc:
         log.exception("job failed", extra={"job_id": claim.job_id})
+        # Fenced: after the job is done (for example, a timeout in the Slack post),
+        # this changes nothing.
         await fail_job(engine, claim, repr(exc))
-    else:
-        if not await complete_job(engine, claim):
-            log.warning("lease lost, result dropped", extra={"job_id": claim.job_id})
     return True
-
-
-async def analyze_incident(incident_id: int) -> None:
-    """Placeholder. adds evidence and the LLM."""
-    log.info("analyzing incident", extra={"incident_id": incident_id})
 
 
 async def run_worker(engine: AsyncEngine, handler: Handler, stop: asyncio.Event) -> None:
