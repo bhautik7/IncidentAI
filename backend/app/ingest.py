@@ -1,7 +1,8 @@
 from datetime import UTC, datetime
+from typing import Annotated
 
 from fastapi import APIRouter, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 from sqlalchemy import func
 from sqlalchemy.dialects.postgresql import insert
 
@@ -12,10 +13,24 @@ from app.rules import PatternHit, check_patterns
 router = APIRouter(prefix="/api/v1")
 
 
+MAX_LINE_CHARS = 16_384  # one log line; longer lines are cut by the shipper, not by us
+MAX_LINES = 1000
+RESERVED_ENVIRONMENTS = {"diagnose"}  # only POST /diagnose writes there
+
+LogLine = Annotated[str, StringConstraints(min_length=1, max_length=MAX_LINE_CHARS)]
+
+
 class LogBatch(BaseModel):
-    service: str = Field(max_length=100)
-    environment: str = Field(max_length=50)
-    lines: list[str] = Field(min_length=1, max_length=1000)
+    service: str = Field(min_length=1, max_length=100)
+    environment: str = Field(min_length=1, max_length=50)
+    lines: list[LogLine] = Field(min_length=1, max_length=MAX_LINES)
+
+    @field_validator("environment")
+    @classmethod
+    def not_reserved(cls, v: str) -> str:
+        if v.lower() in RESERVED_ENVIRONMENTS:
+            raise ValueError(f"environment {v!r} is reserved")
+        return v
 
 
 @router.post("/logs/batch", status_code=202)

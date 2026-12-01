@@ -56,3 +56,9 @@ jobs:
 
       - name: Test
         run: uv run pytest -q
+
+      # Production installs skip dev deps. Every runtime import must work without them.
+      - name: Check production imports
+        run: |
+          uv sync --locked --no-dev --python 3.12
+          uv run --no-sync python -c "import app.main, app.worker, app.analysis"

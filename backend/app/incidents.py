@@ -87,7 +87,7 @@ async def diagnose(body: DiagnoseIn, request: Request) -> DiagnoseOut:
             environment=DIAGNOSE_ENV,
             pattern_id=pattern_id,
             status="open",
-            severity="low",
+            severity="Low",  # same casing as rules.py
             detection_rule="manual",
             dedupe_key=f"{body.service}|{DIAGNOSE_ENV}|{fp}",
         )
@@ -255,7 +255,7 @@ async def list_incidents(
     environment: str | None = Query(default=None, max_length=50),
     status: Literal["open", "resolved"] | None = None,
     limit: int = Query(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
-    cursor: int | None = Query(default=None, gt=0),
+    cursor: int | None = Query(default=None, gt=0, le=2**63 - 1),  # BIGINT max
 ) -> IncidentPage:
     # Only the columns the list shows. The embedding (1536 floats) stays in the DB.
     stmt = select(
